@@ -105,22 +105,120 @@ def _build_search_params(
     return search_params
 
 
-def _granule_to_manifest_item(granule: Any, index: int) -> dict[str, Any]:
-    if isinstance(granule, dict):
-        title = granule.get("title") or granule.get("id") or "unknown"
-        granule_id = granule.get("id") or granule.get("native-id") or f"granule-{index + 1}"
-        links = granule.get("links") or []
-    else:
-        title = getattr(granule, "title", None) or str(granule)
-        granule_id = getattr(granule, "id", None) or f"granule-{index + 1}"
-        links = getattr(granule, "data_links", None) or []
+#: The most granules one search answers. A granule's full record from NASA's
+#: CMR (its UMM: every band file twice, the processing attributes, the
+#: footprint) is ~5,500 tokens; the compact one this server answers is ~150.
+MAX_GRANULES = 50
 
-    return {
-        "index": index + 1,
-        "id": str(granule_id),
-        "title": str(title),
-        "links": [str(link) for link in links[:5]],
+#: The most data links a granule lists. HLS has eighteen band files: the agent
+#: reads which ones exist from ``data_links_total`` and asks for a band by name.
+MAX_DATA_LINKS = 5
+
+#: The most characters of a dataset's abstract a search answers.
+MAX_ABSTRACT_CHARS = 400
+
+#: The most links of each kind a dataset lists.
+MAX_DATASET_LINKS = 3
+
+
+def _umm(granule: Any) -> dict[str, Any]:
+    umm = granule.get("umm") if isinstance(granule, dict) else None
+    return umm if isinstance(umm, dict) else {}
+
+
+def _meta(granule: Any) -> dict[str, Any]:
+    meta = granule.get("meta") if isinstance(granule, dict) else None
+    return meta if isinstance(meta, dict) else {}
+
+
+def _related(umm: dict[str, Any], kind: str) -> list[str]:
+    return [
+        str(link["URL"])
+        for link in umm.get("RelatedUrls") or []
+        if isinstance(link, dict) and link.get("Type") == kind and link.get("URL")
+    ]
+
+
+def _cloud_cover(umm: dict[str, Any]) -> float | None:
+    value = umm.get("CloudCover")
+    if value is None:
+        for attribute in umm.get("AdditionalAttributes") or []:
+            if isinstance(attribute, dict) and str(attribute.get("Name", "")).upper() in (
+                "CLOUD_COVERAGE",
+                "CLOUD_COVER",
+                "CLOUDCOVER",
+            ):
+                values = attribute.get("Values") or []
+                value = values[0] if values else None
+                break
+    try:
+        return round(float(value), 1) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _bounds(umm: dict[str, Any]) -> list[float] | None:
+    """The footprint's bounding box, ``[west, south, east, north]``, not its polygon."""
+    geometry = ((umm.get("SpatialExtent") or {}).get("HorizontalSpatialDomain") or {}).get(
+        "Geometry"
+    ) or {}
+    lons: list[float] = []
+    lats: list[float] = []
+    for rectangle in geometry.get("BoundingRectangles") or []:
+        lons += [rectangle["WestBoundingCoordinate"], rectangle["EastBoundingCoordinate"]]
+        lats += [rectangle["SouthBoundingCoordinate"], rectangle["NorthBoundingCoordinate"]]
+    points: list[dict[str, Any]] = list(geometry.get("Points") or [])
+    for polygon in geometry.get("GPolygons") or []:
+        points += (polygon.get("Boundary") or {}).get("Points") or []
+    for line in geometry.get("Lines") or []:
+        points += line.get("Points") or []
+    for point in points:
+        lons.append(point["Longitude"])
+        lats.append(point["Latitude"])
+    if not lons:
+        return None
+    return [round(min(lons), 4), round(min(lats), 4), round(max(lons), 4), round(max(lats), 4)]
+
+
+def _dates(umm: dict[str, Any]) -> tuple[str | None, str | None]:
+    temporal = umm.get("TemporalExtent") or {}
+    span = temporal.get("RangeDateTime") or {}
+    single = temporal.get("SingleDateTime")
+    return span.get("BeginningDateTime") or single, span.get("EndingDateTime") or single
+
+
+def compact_granule(granule: Any) -> dict[str, Any]:
+    """What an agent needs of a granule, not its full CMR record.
+
+    Its id, its dataset, its dates, its cloud cover, its footprint's bounds,
+    its size, a few of its data links (HTTPS, not the in-region S3 twins) with
+    how many there are, and its browse image.
+    """
+    umm = _umm(granule)
+    meta = _meta(granule)
+    start, end = _dates(umm)
+    links = _related(umm, "GET DATA")
+    browse = _related(umm, "GET RELATED VISUALIZATION")
+    size = granule.get("size") if isinstance(granule, dict) else None
+    compact: dict[str, Any] = {
+        "id": umm.get("GranuleUR") or meta.get("native-id"),
+        "concept_id": meta.get("concept-id"),
+        "dataset": (umm.get("CollectionReference") or {}).get("ShortName")
+        or (umm.get("CollectionReference") or {}).get("EntryTitle"),
+        "start": start,
+        "end": end,
+        "cloud_cover": _cloud_cover(umm),
+        "bounds": _bounds(umm),
+        "size_mb": round(float(size), 1) if isinstance(size, (int, float)) and size else None,
+        "data_links": links[:MAX_DATA_LINKS],
+        "data_links_total": len(links),
+        "browse": browse[0] if browse else None,
     }
+    return {key: value for key, value in compact.items() if value is not None}
+
+
+def _granule_to_manifest_item(granule: Any, index: int) -> dict[str, Any]:
+    return {"index": index + 1, **compact_granule(granule)}
 
 
 def _build_download_script(folder_name: str, search_params: dict[str, Any]) -> str:
@@ -180,19 +278,32 @@ def search_datasets(
             "Earthdata dataset search failed. Check search_keywords, temporal, and "
             "bounding_box, then retry; NASA Earthdata may be temporarily unavailable."
         ) from exc
-    return [
-        {
-            "Title": dataset.get_umm("EntryTitle"),
-            "ShortName": dataset.get_umm("ShortName"),
-            "Abstract": _read(dataset, "abstract"),
-            "Data Type": _read(dataset, "data_type"),
-            "DOI": dataset.get_umm("DOI"),
-            "LandingPage": _read(dataset, "landing_page"),
-            "DatasetViz": dataset._filter_related_links("GET RELATED VISUALIZATION"),
-            "DatasetURL": dataset._filter_related_links("GET DATA"),
-        }
-        for dataset in datasets
-    ]
+    return [compact_dataset(dataset) for dataset in datasets]
+
+
+def _abstract(text: Any) -> str | None:
+    if not text:
+        return None
+    text = " ".join(str(text).split())
+    if len(text) <= MAX_ABSTRACT_CHARS:
+        return text
+    return text[: MAX_ABSTRACT_CHARS - 1].rstrip() + "…"
+
+
+def compact_dataset(dataset: Any) -> dict[str, Any]:
+    """What an agent needs of a dataset: its names, the start of its abstract, a few links."""
+    return {
+        "Title": dataset.get_umm("EntryTitle"),
+        "ShortName": dataset.get_umm("ShortName"),
+        "Abstract": _abstract(_read(dataset, "abstract")),
+        "Data Type": _read(dataset, "data_type"),
+        "DOI": dataset.get_umm("DOI"),
+        "LandingPage": _read(dataset, "landing_page"),
+        "DatasetViz": list(dataset._filter_related_links("GET RELATED VISUALIZATION"))[
+            :MAX_DATASET_LINKS
+        ],
+        "DatasetURL": list(dataset._filter_related_links("GET DATA"))[:MAX_DATASET_LINKS],
+    }
 
 
 def search_granules(
@@ -200,17 +311,36 @@ def search_granules(
     count: int,
     temporal: tuple | None = None,
     bounding_box: tuple | None = None,
-) -> list[Any]:
-    """Search NASA Earthdata for a dataset's granules, blocking."""
+) -> dict[str, Any]:
+    """Search NASA Earthdata for a dataset's granules, blocking: each compact."""
+    if count < 1:
+        raise ValueError("count must be >= 1.")
+    asked = count
+    count = min(count, MAX_GRANULES)
     search_params = _build_search_params(short_name, count, temporal, bounding_box)
     try:
-        return list(earthaccess.search_data(**search_params))
+        granules = list(earthaccess.search_data(**search_params))
     except Exception as exc:
         raise RuntimeError(
             f"Earthdata granule search failed for short_name '{short_name}'. Use "
             "search_earth_datasets to find valid short names, check temporal and "
             "bounding_box, then retry; NASA Earthdata may be temporarily unavailable."
         ) from exc
+    found: dict[str, Any] = {
+        "short_name": short_name,
+        "returned": len(granules),
+        "granules": [compact_granule(granule) for granule in granules],
+    }
+    if asked > MAX_GRANULES:
+        found["note"] = (
+            f"At most {MAX_GRANULES} granules are answered at once ({asked} asked): "
+            "narrow temporal or bounding_box to see the others."
+        )
+    elif len(granules) == count:
+        found["note"] = (
+            "There may be more granules: narrow temporal or bounding_box, or raise count."
+        )
+    return found
 
 
 def download_granules(
@@ -279,8 +409,7 @@ def download_granules(
         files = earthaccess.download(results, str(output_dir))
     except Exception as exc:
         raise RuntimeError(
-            "Earthdata file download failed. Check network access to NASA Earthdata "
-            "and retry."
+            "Earthdata file download failed. Check network access to NASA Earthdata and retry."
         ) from exc
     return {
         "mode": mode,
@@ -393,8 +522,9 @@ class EarthdataExtension(McpExtension):
                 (lower_left_lon, lower_left_lat, upper_right_lon, upper_right_lat).
 
         Returns:
-            The datasets found: title, short name, abstract, data type, DOI,
-            landing page, visualization and data links.
+            The datasets found: title, short name, the start of the abstract,
+            data type, DOI, landing page, and up to three visualization and data
+            links each.
         """
         return await _off_the_loop(
             search_datasets,
@@ -411,18 +541,22 @@ class EarthdataExtension(McpExtension):
         count: int,
         temporal: tuple[str, str] | None = None,
         bounding_box: tuple[float, float, float, float] | None = None,
-    ) -> list[Any]:
+    ) -> dict[str, Any]:
         """Search for data granules on NASA Earthdata.
 
         Args:
             short_name: Short name of the dataset.
-            count: Number of data granules to return.
+            count: Number of data granules to return, at most 50.
             temporal: (Optional) Temporal range in the format (date_from, date_to).
             bounding_box: (Optional) Bounding box in the format
                 (lower_left_lon, lower_left_lat, upper_right_lon, upper_right_lat).
 
         Returns:
-            The data granules found.
+            The granules found, each compact: its id and concept id, its dataset,
+            start and end, cloud cover (percent, when the dataset says it), the
+            bounds of its footprint (west, south, east, north), its size in MB, up
+            to five data links with how many there are, and its browse image.
+            A note says when there may be more.
         """
         return await _off_the_loop(
             search_granules,
