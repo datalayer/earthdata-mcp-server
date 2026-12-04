@@ -139,17 +139,17 @@ Its default `manifest` mode and its `script` mode work anonymously.
   - count (int): Number of datasets to return.
   - temporal (tuple): (Optional) Temporal range in the format (date_from, date_to).
   - bounding_box (tuple): (Optional) Bounding box in the format (lower_left_lon, lower_left_lat, upper_right_lon, upper_right_lat).
-- Returns: List of dataset abstracts.
+- Returns: List of datasets: title, short name, the first 400 characters of the abstract, data type, DOI, landing page, and up to three visualization and data links.
 
 ### `search_earth_datagranules`
 
 - Search for data granules on NASA Earthdata.
 - Input:
   - short_name (str): Short name of the dataset.
-  - count (int): Number of data granules to return.
+  - count (int): Number of data granules to return, at most 50.
   - temporal (tuple): (Optional) Temporal range in the format (date_from, date_to).
   - bounding_box (tuple): (Optional) Bounding box in the format (lower_left_lon, lower_left_lat, upper_right_lon, upper_right_lat).
-- Returns: List of data granules.
+- Returns: `{short_name, returned, granules, note?}`. Each granule is compact, not its full CMR record: `id`, `concept_id`, `dataset`, `start`, `end`, `cloud_cover`, `bounds` (west, south, east, north; west is greater than east when the footprint crosses the antimeridian), `size_mb`, up to five `data_links` with `data_links_total`, and `browse`. Ten granules are a few thousand tokens in a model's context, not tens of thousands. The `note` says when there may be more: narrow `temporal` or `bounding_box`, or raise `count` while it is below 50.
 
 ### `download_earth_data_granules`
 
@@ -162,7 +162,7 @@ Its default `manifest` mode and its `script` mode work anonymously.
   - temporal (tuple): (Optional) Temporal range in the format (date_from, date_to).
   - bounding_box (tuple): (Optional) Bounding box in the format (lower_left_lon, lower_left_lat, upper_right_lon, upper_right_lat).
   - mode (str): One of:
-    - `manifest`: Returns granule metadata only.
+    - `manifest`: Returns each granule compact, as `search_earth_datagranules` does; downloads nothing.
     - `download`: Downloads files directly on server side.
     - `script`: Returns Python code to execute elsewhere.
   - max_manifest_items (int): Max items returned in `manifest` mode.

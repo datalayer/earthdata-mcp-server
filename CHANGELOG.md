@@ -6,6 +6,21 @@
 
 # Changelog
 
+## 0.7.0
+
+- `search_earth_datagranules` answers each granule compact, not its full CMR record:
+  its id and concept id, dataset, start and end, cloud cover, the bounds of its
+  footprint, its size, up to five data links with how many there are, and its browse
+  image. Ten HLS granules were ~56,000 tokens in an agent's context, they are ~5,600.
+  It answers `{short_name, returned, granules, note?}`, at most 50 granules a search,
+  with a note when there may be more (narrow the filters, or raise `count` below 50).
+  A footprint crossing the antimeridian keeps its west greater than its east.
+- `search_earth_datasets` cuts each abstract to 400 characters and lists at most three
+  links of each kind (~half the tokens).
+- `download_earth_data_granules`' manifest mode lists each granule the same compact way;
+  it read fields earthaccess's granules do not have, and listed every one as
+  `granule-N` with no link.
+
 ## 0.5.0
 
 - The server is now a [`reactor_mcp_server`](https://pypi.org/project/reactor-mcp-server/)
