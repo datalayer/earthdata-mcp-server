@@ -19,6 +19,7 @@ Searching is anonymous. Downloading needs a NASA Earthdata Login, read from
 from __future__ import annotations
 
 import functools
+import itertools
 import logging
 import pprint
 from collections.abc import Callable, Sequence
@@ -157,15 +158,56 @@ def _cloud_cover(umm: dict[str, Any]) -> float | None:
         return None
 
 
+def _longitude_span(intervals: list[tuple[float, float]]) -> tuple[float, float]:
+    """The shortest west-to-east arc covering every interval, antimeridian-aware.
+
+    Each interval runs eastward from its first longitude to its second; one whose
+    west is greater than its east crosses the antimeridian. The arc answered is the
+    circle less its widest uncovered gap, so its west is greater than its east when
+    it crosses the antimeridian too, as CMR's own rectangles do.
+    """
+    pieces: list[tuple[float, float]] = []
+    for west, east in intervals:
+        if west > east:
+            pieces += [(west, 180.0), (-180.0, east)]
+        else:
+            pieces.append((west, east))
+    pieces.sort()
+    merged: list[list[float]] = []
+    for west, east in pieces:
+        if merged and west <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], east)
+        else:
+            merged.append([west, east])
+    # The gap across the antimeridian, then the gaps between the merged pieces.
+    gap = merged[0][0] + 360 - merged[-1][1]
+    span = (merged[0][0], merged[-1][1])
+    if merged[0][0] <= -180 and merged[-1][1] >= 180:
+        gap, span = 0.0, (-180.0, 180.0)
+    for before, after in itertools.pairwise(merged):
+        if after[0] - before[1] > gap:
+            gap, span = after[0] - before[1], (after[0], before[1])
+    return span
+
+
 def _bounds(umm: dict[str, Any]) -> list[float] | None:
-    """The footprint's bounding box, ``[west, south, east, north]``, not its polygon."""
+    """The footprint's bounding box, ``[west, south, east, north]``, not its polygon.
+
+    A footprint crossing the antimeridian keeps its west greater than its east
+    (``[170, south, -170, north]``), as CMR's rectangles say it.
+    """
     geometry = ((umm.get("SpatialExtent") or {}).get("HorizontalSpatialDomain") or {}).get(
         "Geometry"
     ) or {}
-    lons: list[float] = []
+    intervals: list[tuple[float, float]] = []
     lats: list[float] = []
     for rectangle in geometry.get("BoundingRectangles") or []:
-        lons += [rectangle["WestBoundingCoordinate"], rectangle["EastBoundingCoordinate"]]
+        intervals.append(
+            (
+                float(rectangle["WestBoundingCoordinate"]),
+                float(rectangle["EastBoundingCoordinate"]),
+            )
+        )
         lats += [rectangle["SouthBoundingCoordinate"], rectangle["NorthBoundingCoordinate"]]
     points: list[dict[str, Any]] = list(geometry.get("Points") or [])
     for polygon in geometry.get("GPolygons") or []:
@@ -173,11 +215,12 @@ def _bounds(umm: dict[str, Any]) -> list[float] | None:
     for line in geometry.get("Lines") or []:
         points += line.get("Points") or []
     for point in points:
-        lons.append(point["Longitude"])
+        intervals.append((float(point["Longitude"]), float(point["Longitude"])))
         lats.append(point["Latitude"])
-    if not lons:
+    if not intervals:
         return None
-    return [round(min(lons), 4), round(min(lats), 4), round(max(lons), 4), round(max(lats), 4)]
+    west, east = _longitude_span(intervals)
+    return [round(west, 4), round(min(lats), 4), round(east, 4), round(max(lats), 4)]
 
 
 def _dates(umm: dict[str, Any]) -> tuple[str | None, str | None]:
@@ -335,6 +378,11 @@ def search_granules(
         found["note"] = (
             f"At most {MAX_GRANULES} granules are answered at once ({asked} asked): "
             "narrow temporal or bounding_box to see the others."
+        )
+    elif len(granules) == MAX_GRANULES:
+        found["note"] = (
+            f"There may be more granules, and {MAX_GRANULES} is the most answered at "
+            "once: narrow temporal or bounding_box to see the others."
         )
     elif len(granules) == count:
         found["note"] = (
@@ -554,7 +602,8 @@ class EarthdataExtension(McpExtension):
         Returns:
             The granules found, each compact: its id and concept id, its dataset,
             start and end, cloud cover (percent, when the dataset says it), the
-            bounds of its footprint (west, south, east, north), its size in MB, up
+            bounds of its footprint (west, south, east, north; west is greater
+            than east when it crosses the antimeridian), its size in MB, up
             to five data links with how many there are, and its browse image.
             A note says when there may be more.
         """

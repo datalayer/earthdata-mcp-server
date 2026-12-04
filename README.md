@@ -149,7 +149,7 @@ Its default `manifest` mode and its `script` mode work anonymously.
   - count (int): Number of data granules to return, at most 50.
   - temporal (tuple): (Optional) Temporal range in the format (date_from, date_to).
   - bounding_box (tuple): (Optional) Bounding box in the format (lower_left_lon, lower_left_lat, upper_right_lon, upper_right_lat).
-- Returns: `{short_name, returned, granules, note?}`. Each granule is compact, not its full CMR record: `id`, `concept_id`, `dataset`, `start`, `end`, `cloud_cover`, `bounds` (west, south, east, north), `size_mb`, up to five `data_links` with `data_links_total`, and `browse`. Ten granules are a few thousand tokens in a model's context, not tens of thousands. The `note` says when there may be more.
+- Returns: `{short_name, returned, granules, note?}`. Each granule is compact, not its full CMR record: `id`, `concept_id`, `dataset`, `start`, `end`, `cloud_cover`, `bounds` (west, south, east, north; west is greater than east when the footprint crosses the antimeridian), `size_mb`, up to five `data_links` with `data_links_total`, and `browse`. Ten granules are a few thousand tokens in a model's context, not tens of thousands. The `note` says when there may be more: narrow `temporal` or `bounding_box`, or raise `count` while it is below 50.
 
 ### `download_earth_data_granules`
 

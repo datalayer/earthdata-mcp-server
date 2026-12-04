@@ -404,6 +404,72 @@ def test_a_footprint_given_as_rectangles_is_bounded() -> None:
     assert compact["data_links"] == []
 
 
+def _footprint(geometry: dict[str, Any]) -> dict[str, Any]:
+    return {"umm": {"SpatialExtent": {"HorizontalSpatialDomain": {"Geometry": geometry}}}}
+
+
+def test_a_rectangle_crossing_the_antimeridian_keeps_its_west_and_east() -> None:
+    record = _footprint(
+        {
+            "BoundingRectangles": [
+                {
+                    "WestBoundingCoordinate": 170,
+                    "EastBoundingCoordinate": -170,
+                    "SouthBoundingCoordinate": -20,
+                    "NorthBoundingCoordinate": -10,
+                }
+            ]
+        }
+    )
+    assert earthdata.compact_granule(record)["bounds"] == [170, -20, -170, -10]
+
+
+def test_a_polygon_crossing_the_antimeridian_is_bounded_across_it() -> None:
+    points = [(175, 60), (-175, 60), (-175, 65), (175, 65), (175, 60)]
+    record = _footprint(
+        {
+            "GPolygons": [
+                {
+                    "Boundary": {
+                        "Points": [{"Longitude": lon, "Latitude": lat} for lon, lat in points]
+                    }
+                }
+            ]
+        }
+    )
+    assert earthdata.compact_granule(record)["bounds"] == [175, 60, -175, 65]
+
+
+def test_a_footprint_around_the_globe_is_bounded_by_it() -> None:
+    record = _footprint(
+        {
+            "BoundingRectangles": [
+                {
+                    "WestBoundingCoordinate": -180,
+                    "EastBoundingCoordinate": 180,
+                    "SouthBoundingCoordinate": -90,
+                    "NorthBoundingCoordinate": 90,
+                }
+            ]
+        }
+    )
+    assert earthdata.compact_granule(record)["bounds"] == [-180, -90, 180, 90]
+
+
+def test_a_granule_search_at_its_limit_says_to_narrow_not_to_raise_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        earthaccess, "search_data", lambda **params: [granule("g")] * params["count"]
+    )
+    found = asyncio.run(
+        EarthdataExtension().search_earth_datagranules("HLSS30", earthdata.MAX_GRANULES)
+    )
+    assert found["returned"] == earthdata.MAX_GRANULES
+    assert "narrow" in found["note"]
+    assert "raise count" not in found["note"]
+
+
 def test_a_dataset_abstract_is_cut(monkeypatch: pytest.MonkeyPatch) -> None:
     class _Long(_Collection):
         abstract = property(lambda self: "word " * 500)
